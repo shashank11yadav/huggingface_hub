@@ -4,11 +4,13 @@ import pickle
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx2
 import pytest
 
 from huggingface_hub import CommitOperationAdd, HfApi, ResolvedRevision, hf_hub_download, snapshot_download
 from huggingface_hub._tree_cache import read_tree_cache
 from huggingface_hub.errors import (
+    EgressLimitError,
     IncompleteSnapshotError,
     LocalEntryNotFoundError,
     RepositoryNotFoundError,
@@ -58,6 +60,22 @@ def test_pinned_revision_offline_without_cached_tree(tmp_path: Path):
         for revision in (COMMIT_HASH, ResolvedRevision(COMMIT_HASH, initial="main")):
             assert snapshot_download("user/repo", revision=revision, cache_dir=tmp_path) == str(snapshot_folder)
             assert snapshot_download("user/repo", revision=revision, local_dir=local_dir) == str(local_dir)
+
+
+@pytest.mark.parametrize("use_local_dir", [False, True])
+def test_snapshot_download_egress_limit_reached(tmp_path: Path, use_local_dir: bool):
+    """A 402 EgressLimitReached is raised as is, not as a connection issue."""
+    error = EgressLimitError(
+        "Egress allowance exceeded.",
+        response=httpx2.Response(402, request=httpx2.Request("GET", "https://huggingface.co/api/models/user/repo")),
+    )
+    kwargs = {"cache_dir": tmp_path / "cache"}
+    if use_local_dir:
+        kwargs["local_dir"] = tmp_path / "local"
+
+    with patch("huggingface_hub._snapshot_download.HfApi.repo_info", side_effect=error):
+        with pytest.raises(EgressLimitError, match="Egress allowance exceeded."):
+            snapshot_download("user/repo", **kwargs)
 
 
 class TestSnapshotDownload:
